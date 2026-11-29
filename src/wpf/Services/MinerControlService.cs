@@ -34,9 +34,10 @@ public sealed class MinerControlService
     public static string ResolveProcessName(RigConfig config)
     {
         if (config.IsOneZeroMiner) return "onezerominer";
-        var path = config.ExternalMinerPath?.Trim().Trim('"') ?? string.Empty;
+        var path = ResolveMinerPathFor(config) ?? config.ExternalMinerPath?.Trim().Trim('"') ?? string.Empty;
         var name = string.IsNullOrWhiteSpace(path) ? string.Empty : Path.GetFileNameWithoutExtension(path);
-        return string.IsNullOrWhiteSpace(name) ? "perynminer" : name;
+        if (!string.IsNullOrWhiteSpace(name)) return name;
+        return MinerKinds.Normalize(config.MinerType) == MinerKinds.Peryn ? "PerynMinerSetup" : "perynminer";
     }
 
     public static bool RequiresMinerRestartForSettings(RigConfig previous, RigConfig next) =>
@@ -159,7 +160,8 @@ public sealed class MinerControlService
             FileName = minerPath,
             WorkingDirectory = Path.GetDirectoryName(minerPath)!,
             UseShellExecute = true,
-            WindowStyle = ProcessWindowStyle.Hidden,
+            // Установщику Peryn нужно видимое окно; остальные майнеры, как и раньше, запускаются скрыто.
+            WindowStyle = MinerKinds.Normalize(_config.MinerType) == MinerKinds.Peryn ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden,
             Arguments = arguments
         };
         if (!isElevated)
@@ -445,7 +447,40 @@ public sealed class MinerControlService
     {
         if (config.IsOneZeroMiner) return ResolveMinerPath();
         var path = config.ExternalMinerPath?.Trim().Trim('"') ?? string.Empty;
-        return !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? path : null;
+        if (!string.IsNullOrWhiteSpace(path) && File.Exists(path)) return path;
+        return MinerKinds.Normalize(config.MinerType) == MinerKinds.Peryn ? FindPerynExecutable() : null;
+    }
+
+    /// <summary>Ищет PerynMiner*.exe (например, PerynMinerSetup-0.5.19.exe) рядом с программой и в подпапке miner.</summary>
+    public static string? FindPerynExecutable()
+    {
+        var dirs = new List<string>();
+        var exeDir = Path.GetDirectoryName(Environment.ProcessPath);
+        if (!string.IsNullOrWhiteSpace(exeDir))
+        {
+            dirs.Add(exeDir);
+            dirs.Add(Path.Combine(exeDir, "miner"));
+        }
+        dirs.Add(AppContext.BaseDirectory);
+        dirs.Add(Path.Combine(AppContext.BaseDirectory, "miner"));
+
+        foreach (var dir in dirs.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (!Directory.Exists(dir)) continue;
+                var match = Directory.GetFiles(dir, "PerynMiner*.exe")
+                    .OrderByDescending(file => File.GetLastWriteTimeUtc(file))
+                    .FirstOrDefault();
+                if (match is not null) return match;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Папка недоступна: пробуем следующую.
+            }
+        }
+
+        return null;
     }
 
     public string? ResolveCurrentMinerPath() => ResolveMinerPathFor(_config);

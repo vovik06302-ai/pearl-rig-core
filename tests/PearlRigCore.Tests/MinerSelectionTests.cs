@@ -106,4 +106,22 @@ public sealed class MinerSelectionTests
         Assert.NotEqual(WatchdogActionType.ZeroHashrateRestart, later.Action);
         Assert.NotEqual(WatchdogActionType.ZeroHashrateCountdown, later.Action);
     }
+
+    [Fact]
+    public void Peryn_FindsSetupFileNextToApplication()
+    {
+        var file = Path.Combine(AppContext.BaseDirectory, "PerynMinerSetup-test.exe");
+        File.WriteAllText(file, "stub");
+        try
+        {
+            var config = new RigConfig { MinerType = MinerKinds.Peryn };
+
+            Assert.Equal(file, MinerControlService.ResolveMinerPathFor(config), ignoreCase: true);
+            Assert.Equal("PerynMinerSetup-test", MinerControlService.ResolveProcessName(config));
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
 }

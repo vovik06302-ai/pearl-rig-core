@@ -311,8 +311,8 @@ public static class MinerKinds
 
     public static IReadOnlyList<MinerOption> Options { get; } =
     [
-        new(OneZero, "OneZeroMiner (встроенный)"),
-        new(Peryn, "Peryn Miner"),
+        new(OneZero, "PearlRigControl (встроенный OneZeroMiner)"),
+        new(Peryn, "PerynMinerSetup-0.5.19"),
         new(Custom, "Другой майнер (свой .exe)")
     ];
 

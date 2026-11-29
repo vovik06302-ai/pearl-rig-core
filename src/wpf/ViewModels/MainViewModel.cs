@@ -619,7 +619,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string ExternalMinerArgsDraft { get => _externalMinerArgsDraft; set => Set(ref _externalMinerArgsDraft, value ?? string.Empty); }
     public string MinerSelectionHint => MinerKinds.IsOneZero(_minerTypeDraft)
         ? "Встроенный OneZeroMiner: пул, адрес кошелька и воркер подставляются автоматически, хешрейт и авто-рестарт при 0 TH/s работают."
-        : "Внешний майнер: укажите путь к .exe. В аргументах можно использовать {wallet}, {worker}, {pool}, {api_port}, {log}. Хешрейт и авто-рестарт при 0 TH/s для него недоступны, температурная защита работает. Изменения применяются при следующем запуске.";
+        : _minerTypeDraft == MinerKinds.Peryn
+            ? "PerynMinerSetup: файл PerynMinerSetup-*.exe ищется рядом с программой (путь можно указать вручную). Это установщик Peryn Miner, поэтому при запуске откроется его окно. Хешрейт и авто-рестарт при 0 TH/s для него недоступны, температурная защита работает. Изменения применяются при следующем запуске."
+            : "Внешний майнер: укажите путь к .exe. В аргументах можно использовать {wallet}, {worker}, {pool}, {api_port}, {log}. Хешрейт и авто-рестарт при 0 TH/s для него недоступны, температурная защита работает. Изменения применяются при следующем запуске.";
 
     public bool TelegramEnabled { get => _telegramEnabled; set => Set(ref _telegramEnabled, value); }
     public bool TelegramRemoteControlEnabled { get => _telegramRemoteControlEnabled; set => Set(ref _telegramRemoteControlEnabled, value); }
