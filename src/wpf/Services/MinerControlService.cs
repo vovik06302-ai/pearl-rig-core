@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -25,8 +26,24 @@ public sealed class MinerControlService
         set => _useBackupPool = value;
     }
 
+    /// <summary>Имя процесса выбранного майнера без .exe.</summary>
+    public string ProcessName => ResolveProcessName(_config);
+
+    public string MinerDisplayName => MinerKinds.DisplayName(_config.MinerType);
+
+    public static string ResolveProcessName(RigConfig config)
+    {
+        if (config.IsOneZeroMiner) return "onezerominer";
+        var path = config.ExternalMinerPath?.Trim().Trim('"') ?? string.Empty;
+        var name = string.IsNullOrWhiteSpace(path) ? string.Empty : Path.GetFileNameWithoutExtension(path);
+        return string.IsNullOrWhiteSpace(name) ? "perynminer" : name;
+    }
+
     public static bool RequiresMinerRestartForSettings(RigConfig previous, RigConfig next) =>
-        !string.Equals(previous.WorkerName, next.WorkerName, StringComparison.Ordinal)
+        !string.Equals(previous.MinerType, next.MinerType, StringComparison.OrdinalIgnoreCase)
+        || !string.Equals(previous.ExternalMinerPath, next.ExternalMinerPath, StringComparison.OrdinalIgnoreCase)
+        || !string.Equals(previous.ExternalMinerArgs, next.ExternalMinerArgs, StringComparison.Ordinal)
+        || !string.Equals(previous.WorkerName, next.WorkerName, StringComparison.Ordinal)
         || !string.Equals(previous.PrimaryPool, next.PrimaryPool, StringComparison.OrdinalIgnoreCase)
         || !string.Equals(previous.BackupPool, next.BackupPool, StringComparison.OrdinalIgnoreCase)
         || !string.Equals(previous.CoreClock, next.CoreClock, StringComparison.Ordinal)
@@ -45,7 +62,7 @@ public sealed class MinerControlService
     {
         var wallet = string.IsNullOrWhiteSpace(walletOverride) ? _config.WalletAddress : walletOverride.Trim();
         var maskedWallet = PoolEarningsClient.IsValidWallet(wallet) ? wallet.ToLowerInvariant() : "<PRL_WALLET>";
-        return $"onezerominer.exe {BuildArguments(_config with { WalletAddress = maskedWallet }, GetLogFilePath(), _useBackupPool, gpuCount)}";
+        return $"{ProcessName}.exe {BuildArguments(_config with { WalletAddress = maskedWallet }, GetLogFilePath(), _useBackupPool, gpuCount)}";
     }
 
     public string ReadRecentLogLines(int maxLines = 18)
@@ -92,7 +109,7 @@ public sealed class MinerControlService
                 try
                 {
                     using var tracked = Process.GetProcessById(pid);
-                    if (!tracked.HasExited && tracked.ProcessName.Equals("onezerominer", StringComparison.OrdinalIgnoreCase))
+                    if (!tracked.HasExited && tracked.ProcessName.Equals(ProcessName, StringComparison.OrdinalIgnoreCase))
                         return true;
                 }
                 catch
@@ -101,7 +118,7 @@ public sealed class MinerControlService
                 }
             }
 
-            foreach (var process in Process.GetProcessesByName("onezerominer"))
+            foreach (var process in Process.GetProcessesByName(ProcessName))
             {
                 using (process)
                 {
@@ -127,9 +144,11 @@ public sealed class MinerControlService
         if (!PoolEarningsClient.IsValidWallet(walletAddress))
             throw new InvalidOperationException("Сначала введите и сохраните корректный адрес PRL (prl1p... или prl1q...).");
 
-        var minerPath = ResolveMinerPath();
+        var minerPath = ResolveMinerPathFor(_config);
         if (minerPath is null)
-            throw new FileNotFoundException("Не найден onezerominer.exe. Поместите его в подпапку miner рядом с программой или переустановите пакет PearlRigControl-Setup.exe.");
+            throw new FileNotFoundException(_config.IsOneZeroMiner
+                ? "Не найден onezerominer.exe. Поместите его в подпапку miner рядом с программой или переустановите пакет PearlRigControl-Setup.exe."
+                : $"Не найден файл {MinerDisplayName}. Укажите правильный путь к .exe в настройках («МАЙНЕР») и сохраните.");
 
         var logPath = GetLogFilePath();
         var arguments = BuildArguments(_config with { WalletAddress = walletAddress }, logPath, _useBackupPool, gpuCount);
@@ -150,9 +169,9 @@ public sealed class MinerControlService
         try
         {
             using var started = Process.Start(startInfo);
-            if (started is null) throw new InvalidOperationException("Windows не смогла запустить OneZeroMiner.");
+            if (started is null) throw new InvalidOperationException($"Windows не смогла запустить {MinerDisplayName}.");
             _trackedMinerPid = started.Id;
-            AppLogger.Info($"Запущен OneZeroMiner PID {started.Id} (пул: {(_useBackupPool ? _config.BackupPool : _config.PrimaryPool)}).");
+            AppLogger.Info($"Запущен {MinerDisplayName} PID {started.Id} (пул: {(_useBackupPool ? _config.BackupPool : _config.PrimaryPool)}).");
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
@@ -164,16 +183,53 @@ public sealed class MinerControlService
         {
             _trackedMinerPid = null;
             var excerpt = ReadLogExcerpt(logPath, 3000);
-            throw new InvalidOperationException($"OneZeroMiner завершился при запуске. Лог: {logPath}{(excerpt.Length == 0 ? string.Empty : Environment.NewLine + excerpt)}");
+            throw new InvalidOperationException($"{MinerDisplayName} завершился при запуске. Лог: {logPath}{(excerpt.Length == 0 ? string.Empty : Environment.NewLine + excerpt)}");
         }
     }
 
     public async Task StopAsync(bool forceKillOnTimeout = false, CancellationToken cancellationToken = default)
     {
-        var miners = Process.GetProcessesByName("onezerominer");
+        var miners = Process.GetProcessesByName(ProcessName);
         if (miners.Length == 0)
         {
             _trackedMinerPid = null;
+            return;
+        }
+
+        if (!_config.IsOneZeroMiner)
+        {
+            try
+            {
+                foreach (var miner in miners)
+                {
+                    try { if (!miner.HasExited) miner.CloseMainWindow(); } catch { /* Best-effort. */ }
+                }
+
+                var graceDeadline = DateTime.UtcNow.AddSeconds(8);
+                while (DateTime.UtcNow < graceDeadline && IsRunning)
+                    await Task.Delay(250, cancellationToken);
+
+                if (IsRunning)
+                {
+                    AppLogger.Warn($"{MinerDisplayName} не закрылся сам за 8 с; выполняется принудительное завершение.");
+                    foreach (var miner in miners)
+                    {
+                        try { if (!miner.HasExited) miner.Kill(entireProcessTree: true); }
+                        catch (Exception ex) { AppLogger.Warn($"Не удалось завершить PID {miner.Id}: {ex.Message}"); }
+                    }
+                    await Task.Delay(500, cancellationToken);
+                }
+            }
+            finally
+            {
+                foreach (var miner in miners) miner.Dispose();
+            }
+
+            if (IsRunning)
+                throw new InvalidOperationException($"{MinerDisplayName} не удалось остановить.");
+
+            _trackedMinerPid = null;
+            AppLogger.Info($"{MinerDisplayName} остановлен.");
             return;
         }
 
@@ -186,11 +242,11 @@ public sealed class MinerControlService
                 if (isElevated)
                 {
                     if (!TrySendCtrlCDirect(miner.Id))
-                        await SendCtrlCAsAdministratorAsync(miner.Id, cancellationToken);
+                        await SendCtrlCAsAdministratorAsync(miner.Id, ProcessName, cancellationToken);
                 }
                 else
                 {
-                    await SendCtrlCAsAdministratorAsync(miner.Id, cancellationToken);
+                    await SendCtrlCAsAdministratorAsync(miner.Id, ProcessName, cancellationToken);
                 }
             }
 
@@ -200,8 +256,8 @@ public sealed class MinerControlService
 
             if (IsRunning && forceKillOnTimeout)
             {
-                AppLogger.Warn("OneZeroMiner не завершился после Ctrl+C за 12 с; выполняется принудительное завершение (аварийный режим).");
-                foreach (var miner in Process.GetProcessesByName("onezerominer"))
+                AppLogger.Warn("Майнер не завершился после Ctrl+C за 12 с; выполняется принудительное завершение (аварийный режим).");
+                foreach (var miner in Process.GetProcessesByName(ProcessName))
                 {
                     using (miner)
                     {
@@ -225,10 +281,10 @@ public sealed class MinerControlService
         }
 
         if (IsRunning)
-            throw new InvalidOperationException("OneZeroMiner не завершился после штатного Ctrl+C.");
+            throw new InvalidOperationException("Майнер не завершился после штатного Ctrl+C.");
 
         _trackedMinerPid = null;
-        AppLogger.Info("OneZeroMiner остановлен.");
+        AppLogger.Info("Майнер остановлен.");
     }
 
     public async Task RestartAsync(string walletAddress, int gpuCount = 2, CancellationToken cancellationToken = default)
@@ -282,13 +338,14 @@ public sealed class MinerControlService
         }
     }
 
-    private static async Task SendCtrlCAsAdministratorAsync(int processId, CancellationToken cancellationToken)
+    private static async Task SendCtrlCAsAdministratorAsync(int processId, string processName, CancellationToken cancellationToken)
     {
+        var safeProcessName = EscapePowerShell(processName);
         var script = $$"""
             $id = {{processId}}
             $p = Get-Process -Id $id -ErrorAction SilentlyContinue
             if (-not $p) { exit 0 }
-            if ($p.ProcessName -ine 'onezerominer') { exit 31 }
+            if ($p.ProcessName -ine '{{safeProcessName}}') { exit 31 }
             Add-Type -TypeDefinition @'
             using System;
             using System.Runtime.InteropServices;
@@ -342,6 +399,9 @@ public sealed class MinerControlService
             ? rig.BackupPool.Trim()
             : rig.PrimaryPool.Trim();
 
+        if (!rig.IsOneZeroMiner)
+            return BuildExternalArguments(rig, activePool, logPath);
+
         // NOTE: In OneZeroMiner v1.8.3, -o2 is for dual-mining coin #2 (--algo2), NOT a failover pool for coin #1.
         var arguments = new StringBuilder($"-a pearl -w {Arg(rig.WalletAddress)} -o {Arg(activePool)} --worker {Arg(rig.WorkerName)} --api-port {rig.ApiPort} --log-file {Arg(logPath)}");
         AddOverride(arguments, "--cclk", rig.CoreClock, gpuCount, Arg);
@@ -350,6 +410,20 @@ public sealed class MinerControlService
         AddOverride(arguments, "--kernel", rig.Kernel, gpuCount, Arg);
         AddOverride(arguments, "--fan", rig.Fan, gpuCount, Arg);
         return arguments.ToString();
+    }
+
+    /// <summary>Подставляет {wallet} {worker} {pool} {api_port} {log} в шаблон аргументов внешнего майнера.</summary>
+    private static string BuildExternalArguments(RigConfig rig, string pool, string logPath)
+    {
+        var template = rig.ExternalMinerArgs ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(template)) return string.Empty;
+        return template
+            .Replace("{wallet}", rig.WalletAddress, StringComparison.OrdinalIgnoreCase)
+            .Replace("{worker}", rig.WorkerName, StringComparison.OrdinalIgnoreCase)
+            .Replace("{pool}", pool, StringComparison.OrdinalIgnoreCase)
+            .Replace("{api_port}", rig.ApiPort.ToString(CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase)
+            .Replace("{log}", logPath, StringComparison.OrdinalIgnoreCase)
+            .Trim();
     }
 
     private static void AddOverride(StringBuilder arguments, string option, string value, int gpuCount, Func<string, string> quote)
@@ -366,6 +440,15 @@ public sealed class MinerControlService
 
         arguments.Append(' ').Append(option).Append(' ').Append(quote(normalized));
     }
+
+    public static string? ResolveMinerPathFor(RigConfig config)
+    {
+        if (config.IsOneZeroMiner) return ResolveMinerPath();
+        var path = config.ExternalMinerPath?.Trim().Trim('"') ?? string.Empty;
+        return !string.IsNullOrWhiteSpace(path) && File.Exists(path) ? path : null;
+    }
+
+    public string? ResolveCurrentMinerPath() => ResolveMinerPathFor(_config);
 
     public static string? ResolveMinerPath()
     {

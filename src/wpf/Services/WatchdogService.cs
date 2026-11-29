@@ -115,6 +115,16 @@ public sealed class WatchdogService
         if (!isMinerRunning)
             return new WatchdogDecision(WatchdogActionType.None, string.Empty);
 
+        // У внешних майнеров (Peryn Miner и др.) нет API OneZeroMiner, поэтому хешрейт неизвестен:
+        // авто-рестарт при 0 TH/s отключён, температурная защита выше продолжает работать.
+        if (!config.IsOneZeroMiner)
+        {
+            _zeroHashrateSince = null;
+            if (!ThermalPaused && maxCoreTemp < config.WarningTempC)
+                return new WatchdogDecision(WatchdogActionType.Healthy, $"Watchdog: {MinerKinds.DisplayName(config.MinerType)} запущен · контроль температуры · пиковая темп. {maxCoreTemp:0} °C · рестартов: {RestartCount}");
+            return new WatchdogDecision(WatchdogActionType.None, string.Empty);
+        }
+
         _minerStartedOrObservedAt ??= now;
         var warmupPassed = now - _minerStartedOrObservedAt.Value >= TimeSpan.FromSeconds(45);
         var hasPositiveHashrate = snapshot.MinerApiAvailable && snapshot.TotalHashrateTHs is double rate && rate > 0.01;

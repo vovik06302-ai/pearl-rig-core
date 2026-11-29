@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using PearlRigCore.Services;
 
 namespace PearlRigCore.Models;
@@ -16,6 +17,15 @@ public sealed record RigConfig
     public string WorkerName { get; init; } = CreateWorkerName();
     public string PrimaryPool { get; init; } = "stratum+tcp://prl-ru.kryptex.network:7048";
     public string BackupPool { get; init; } = "stratum+tcp://prl-eu.kryptex.network:7048";
+    /// <summary>Выбранный майнер: onezerominer (встроенный), peryn или custom (свой .exe).</summary>
+    public string MinerType { get; init; } = MinerKinds.OneZero;
+    /// <summary>Полный путь к .exe внешнего майнера (для peryn/custom).</summary>
+    public string ExternalMinerPath { get; init; } = string.Empty;
+    /// <summary>Шаблон аргументов внешнего майнера: {wallet} {worker} {pool} {api_port} {log}.</summary>
+    public string ExternalMinerArgs { get; init; } = string.Empty;
+
+    [JsonIgnore]
+    public bool IsOneZeroMiner => MinerKinds.IsOneZero(MinerType);
     public string WalletAddress { get; init; } = string.Empty;
     public string CoreClock { get; init; } = string.Empty;
     public string MemoryClock { get; init; } = string.Empty;
@@ -164,6 +174,9 @@ public sealed record RigConfig
 
         return migrated with
         {
+            MinerType = MinerKinds.Normalize(migrated.MinerType),
+            ExternalMinerPath = (migrated.ExternalMinerPath ?? string.Empty).Trim().Trim('"'),
+            ExternalMinerArgs = migrated.ExternalMinerArgs ?? string.Empty,
             PrimaryPool = string.IsNullOrWhiteSpace(migrated.PrimaryPool) ? "stratum+tcp://prl-ru.kryptex.network:7048" : migrated.PrimaryPool.Trim(),
             BackupPool = string.IsNullOrWhiteSpace(migrated.BackupPool) ? "stratum+tcp://prl-eu.kryptex.network:7048" : migrated.BackupPool.Trim(),
             ZeroHashrateRestartSeconds = migrated.ZeroHashrateRestartSeconds is >= 30 and <= 600 ? migrated.ZeroHashrateRestartSeconds : 90,
@@ -281,4 +294,41 @@ public sealed record RigConfig
         }
         return (string.Empty, string.Empty, string.Empty);
     }
+}
+
+/// <summary>Элемент выпадающего списка выбора майнера.</summary>
+public sealed record MinerOption(string Key, string Title)
+{
+    public override string ToString() => Title;
+}
+
+/// <summary>Поддерживаемые типы майнеров и их отображаемые названия.</summary>
+public static class MinerKinds
+{
+    public const string OneZero = "onezerominer";
+    public const string Peryn = "peryn";
+    public const string Custom = "custom";
+
+    public static IReadOnlyList<MinerOption> Options { get; } =
+    [
+        new(OneZero, "OneZeroMiner (встроенный)"),
+        new(Peryn, "Peryn Miner"),
+        new(Custom, "Другой майнер (свой .exe)")
+    ];
+
+    public static string Normalize(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        Peryn => Peryn,
+        Custom => Custom,
+        _ => OneZero
+    };
+
+    public static bool IsOneZero(string? value) => Normalize(value) == OneZero;
+
+    public static string DisplayName(string? value) => Normalize(value) switch
+    {
+        Peryn => "Peryn Miner",
+        Custom => "внешний майнер",
+        _ => "OneZeroMiner"
+    };
 }

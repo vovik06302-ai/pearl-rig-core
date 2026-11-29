@@ -123,6 +123,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string _nightSchedulePreset;
     private string _primaryPoolDraft;
     private string _backupPoolDraft;
+    private string _minerTypeDraft;
+    private string _externalMinerPathDraft;
+    private string _externalMinerArgsDraft;
     private bool _telegramEnabled;
     private bool _telegramRemoteControlEnabled;
     private string _telegramBotTokenDraft;
@@ -227,6 +230,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         _nightSchedulePreset = config.NightSchedulePreset;
         _primaryPoolDraft = config.PrimaryPool;
         _backupPoolDraft = config.BackupPool;
+        _minerTypeDraft = MinerKinds.Normalize(config.MinerType);
+        _externalMinerPathDraft = config.ExternalMinerPath;
+        _externalMinerArgsDraft = config.ExternalMinerArgs;
         _telegramEnabled = config.TelegramEnabled;
         _telegramRemoteControlEnabled = config.TelegramRemoteControlEnabled;
         _telegramBotTokenDraft = config.TelegramBotToken;
@@ -607,6 +613,13 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string NightSchedulePreset { get => _nightSchedulePreset; set { if (Set(ref _nightSchedulePreset, value)) RefreshSchedulePreview(); } }
     public string PrimaryPoolDraft { get => _primaryPoolDraft; set { if (Set(ref _primaryPoolDraft, value)) OnPropertyChanged(nameof(WatchdogValidationError)); } }
     public string BackupPoolDraft { get => _backupPoolDraft; set { if (Set(ref _backupPoolDraft, value)) OnPropertyChanged(nameof(WatchdogValidationError)); } }
+    public IReadOnlyList<MinerOption> MinerOptions => MinerKinds.Options;
+    public string MinerTypeDraft { get => _minerTypeDraft; set { if (Set(ref _minerTypeDraft, MinerKinds.Normalize(value))) OnPropertyChanged(nameof(MinerSelectionHint)); } }
+    public string ExternalMinerPathDraft { get => _externalMinerPathDraft; set => Set(ref _externalMinerPathDraft, value ?? string.Empty); }
+    public string ExternalMinerArgsDraft { get => _externalMinerArgsDraft; set => Set(ref _externalMinerArgsDraft, value ?? string.Empty); }
+    public string MinerSelectionHint => MinerKinds.IsOneZero(_minerTypeDraft)
+        ? "Встроенный OneZeroMiner: пул, адрес кошелька и воркер подставляются автоматически, хешрейт и авто-рестарт при 0 TH/s работают."
+        : "Внешний майнер: укажите путь к .exe. В аргументах можно использовать {wallet}, {worker}, {pool}, {api_port}, {log}. Хешрейт и авто-рестарт при 0 TH/s для него недоступны, температурная защита работает. Изменения применяются при следующем запуске.";
 
     public bool TelegramEnabled { get => _telegramEnabled; set => Set(ref _telegramEnabled, value); }
     public bool TelegramRemoteControlEnabled { get => _telegramRemoteControlEnabled; set => Set(ref _telegramRemoteControlEnabled, value); }
@@ -1245,7 +1258,10 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             DaySchedulePreset = DaySchedulePreset,
             NightSchedulePreset = NightSchedulePreset,
             PrimaryPool = PrimaryPoolDraft,
-            BackupPool = BackupPoolDraft
+            BackupPool = BackupPoolDraft,
+            MinerType = MinerTypeDraft,
+            ExternalMinerPath = ExternalMinerPathDraft,
+            ExternalMinerArgs = ExternalMinerArgsDraft
         });
 
         await RigConfig.SaveLocalSettingsAsync(_config, _lifetime?.Token ?? CancellationToken.None);
@@ -1280,6 +1296,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         NightTariffStartHourDraft = _config.NightTariffStartHour.ToString(CultureInfo.InvariantCulture);
         PrimaryPoolDraft = _config.PrimaryPool;
         BackupPoolDraft = _config.BackupPool;
+        MinerTypeDraft = _config.MinerType;
+        ExternalMinerPathDraft = _config.ExternalMinerPath;
+        ExternalMinerArgsDraft = _config.ExternalMinerArgs;
     }
 
     private async Task UpdateOrCheckAsync()
@@ -1376,7 +1395,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private async Task RestartMinerAsync()
     {
         if (!TryBeginMinerAction()) return;
-        MinerControlStatus = "Перезапуск OneZeroMiner…";
+        MinerControlStatus = $"Перезапуск {_minerControl.MinerDisplayName}…";
         try
         {
             var token = _lifetime?.Token ?? CancellationToken.None;
@@ -1407,7 +1426,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             _userManuallyStopped = false;
             _watchdog.ResetMinerTimers(clearThermalPause: true);
         }
-        MinerControlStatus = "Запуск OneZeroMiner…";
+        MinerControlStatus = $"Запуск {_minerControl.MinerDisplayName}…";
         try
         {
             var token = _lifetime?.Token ?? CancellationToken.None;
@@ -1510,6 +1529,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             WorkerName = string.IsNullOrWhiteSpace(_workerNameDraft) ? _config.WorkerName : _workerNameDraft.Trim(),
             PrimaryPool = string.IsNullOrWhiteSpace(_primaryPoolDraft) ? _config.PrimaryPool : _primaryPoolDraft.Trim(),
             BackupPool = string.IsNullOrWhiteSpace(_backupPoolDraft) ? _config.BackupPool : _backupPoolDraft.Trim(),
+            MinerType = _minerTypeDraft,
+            ExternalMinerPath = (_externalMinerPathDraft ?? string.Empty).Trim().Trim('"'),
+            ExternalMinerArgs = _externalMinerArgsDraft ?? string.Empty,
             CoreClock = NormalizeGpuSetting(_coreClockDraft, count),
             MemoryClock = NormalizeGpuSetting(_memoryClockDraft, count),
             PowerLimit = NormalizeGpuSetting(_powerLimitDraft, count),
@@ -2321,9 +2343,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         DiagNvmlOk = Gpus.Any(g => g.Source is "nvml" or "nvidia-smi");
         DiagNvmlText = DiagNvmlOk ? "Драйвер NVML: подключён" : "NVML: ожидание/не найден";
 
-        var minerPath = MinerControlService.ResolveMinerPath();
+        var minerPath = _minerControl.ResolveCurrentMinerPath();
         DiagMinerExeOk = !string.IsNullOrWhiteSpace(minerPath);
-        DiagMinerExeText = DiagMinerExeOk ? "onezerominer.exe: найден" : "onezerominer.exe: НЕ НАЙДЕН";
+        DiagMinerExeText = DiagMinerExeOk ? $"{_minerControl.ProcessName}.exe: найден" : $"{_minerControl.ProcessName}.exe: НЕ НАЙДЕН";
 
         DiagAutoStartOk = AutoStartMining;
         DiagAutoStartText = DiagAutoStartOk ? "Автозапуск: зарегистрирован" : "Автозапуск: ручной";

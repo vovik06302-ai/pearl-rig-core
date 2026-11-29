@@ -178,7 +178,7 @@ public partial class MainWindow : Window
 
         var answer = MessageBox.Show(
             this,
-            "OneZeroMiner сейчас активен.\n\n• Да — свернуть программу в системный трей (майнинг продолжится)\n• Нет — корректно остановить майнер и выйти\n• Отмена — вернуться в программу",
+            "Майнер сейчас активен.\n\n• Да — свернуть программу в системный трей (майнинг продолжится)\n• Нет — корректно остановить майнер и выйти\n• Отмена — вернуться в программу",
             "Pearl Rig Control — подтверждение выхода",
             MessageBoxButton.YesNoCancel,
             MessageBoxImage.Question);
